@@ -3,6 +3,7 @@ import ImageCaptureCore
 import CoreGraphics
 import ImageIO
 import AppKit
+import UniformTypeIdentifiers
 
 /// Talks to any scanner macOS already knows about — USB, Bonjour/eSCL, or a
 /// scanner shared from another Mac. This is the path an HP DeskJet 2300 takes
@@ -17,8 +18,10 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
 
     /// One in-flight operation at a time; ICA sessions are not re-entrant.
     private var pendingOpen: CheckedContinuation<Void, Error>?
+    private var pendingReady: CheckedContinuation<Void, Never>?
     private var pendingUnit: CheckedContinuation<Void, Error>?
     private var pendingScan: CheckedContinuation<[ScanPage], Error>?
+    private var readyDevices: Set<String> = []
     private var collectedPages: [ScanPage] = []
     private var progressHandler: ScanProgress?
     private var activeRequest: ScanRequest?
@@ -149,20 +152,25 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
     }
 
     private func configure(unit: ICScannerFunctionalUnit, device: ICScannerDevice, request: ScanRequest) {
-        // TWAIN — and therefore ICA — has no millimetre unit, so work in
-        // centimetres and scale the mm request down by ten.
-        unit.measurementUnit = .centimeters
+        // TWAIN — and therefore ICA — has no millimetre unit, so prefer
+        // centimetres and fall back to inches if a driver only advertises inches.
+        let supportedUnits = unit.supportedMeasurementUnits
+        let useCentimeters = supportedUnits.contains(ICScannerMeasurementUnit.centimeters.rawValue)
+            || !supportedUnits.contains(ICScannerMeasurementUnit.inches.rawValue)
+        unit.measurementUnit = useCentimeters ? .centimeters : .inches
+        let mmPerUnit = useCentimeters ? 10.0 : 25.4
 
         // Clamp the requested area to what the bed actually offers.
-        let physical = unit.physicalSize   // already in centimetres after the line above
-        let maxW = physical.width > 0 ? physical.width : 21.59
-        let maxH = physical.height > 0 ? physical.height : 29.7
-        var area = CGRect(x: request.areaMM.origin.x / 10, y: request.areaMM.origin.y / 10,
-                          width: request.areaMM.width / 10, height: request.areaMM.height / 10)
-        area.origin.x = max(0, min(area.origin.x, maxW - 0.1))
-        area.origin.y = max(0, min(area.origin.y, maxH - 0.1))
-        area.size.width = max(0.1, min(area.size.width, maxW - area.origin.x))
-        area.size.height = max(0.1, min(area.size.height, maxH - area.origin.y))
+        let physical = unit.physicalSize
+        let maxW = physical.width > 0 ? physical.width : (215.9 / mmPerUnit)
+        let maxH = physical.height > 0 ? physical.height : (297.0 / mmPerUnit)
+        let minStep = useCentimeters ? 0.1 : 0.05
+        var area = CGRect(x: request.areaMM.origin.x / mmPerUnit, y: request.areaMM.origin.y / mmPerUnit,
+                          width: request.areaMM.width / mmPerUnit, height: request.areaMM.height / mmPerUnit)
+        area.origin.x = max(0, min(area.origin.x, maxW - minStep))
+        area.origin.y = max(0, min(area.origin.y, maxH - minStep))
+        area.size.width = max(minStep, min(area.size.width, maxW - area.origin.x))
+        area.size.height = max(minStep, min(area.size.height, maxH - area.origin.y))
         unit.scanArea = area
 
         // Resolution: snap to the nearest resolution the hardware advertises.
@@ -172,22 +180,28 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
             ? target
             : (supported.min(by: { abs($0 - target) < abs($1 - target) }) ?? target)
 
+        let depths = unit.supportedBitDepths
         switch request.bitDepth {
         case .bw1:
-            unit.pixelDataType = .BW
-            unit.bitDepth = .depth1Bit
+            if depths.contains(ICScannerBitDepth.depth1Bit.rawValue) {
+                unit.pixelDataType = .BW
+                unit.bitDepth = .depth1Bit
+            } else {
+                unit.pixelDataType = .gray
+                unit.bitDepth = .depth8Bits
+            }
         case .gray8:
             unit.pixelDataType = .gray
             unit.bitDepth = .depth8Bits
         case .gray16:
             unit.pixelDataType = .gray
-            unit.bitDepth = .depth16Bits
+            unit.bitDepth = depths.contains(ICScannerBitDepth.depth16Bits.rawValue) ? .depth16Bits : .depth8Bits
         case .rgb24:
             unit.pixelDataType = .RGB
             unit.bitDepth = .depth8Bits
         case .rgb48:
             unit.pixelDataType = .RGB
-            unit.bitDepth = .depth16Bits
+            unit.bitDepth = depths.contains(ICScannerBitDepth.depth16Bits.rawValue) ? .depth16Bits : .depth8Bits
         }
 
         if let flatbed = unit as? ICScannerFunctionalUnitFlatbed {
@@ -198,10 +212,11 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
             feeder.documentType = .typeA4
         }
 
+        // File-based transfer avoids the macOS Tahoe MemoryBased band-data regression.
         device.transferMode = .fileBased
         device.downloadsDirectory = Self.spoolDirectory
         device.documentName = request.isPreview ? "msx-preview" : "msx-scan"
-        device.documentUTI = kUTTypeTIFF as String
+        device.documentUTI = UTType.tiff.identifier
     }
 
     static let spoolDirectory: URL = {
@@ -222,11 +237,23 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
     // MARK: Session plumbing
 
     private func openSession(_ device: ICScannerDevice) async throws {
-        if device.hasOpenSession { return }
-        device.delegate = self
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            pendingOpen = cont
-            device.requestOpenSession()
+        let key = device.uuidString ?? device.name ?? ""
+        if !device.hasOpenSession {
+            device.delegate = self
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                pendingOpen = cont
+                device.requestOpenSession()
+            }
+        }
+        // Older Samsung / ICA drivers on macOS Tahoe may open the session before
+        // functional units finish populating; wait briefly for deviceDidBecomeReady.
+        if device.availableFunctionalUnitTypes.isEmpty && !readyDevices.contains(key) {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                pendingReady = cont
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    self?.finishReady()
+                }
+            }
         }
     }
 
@@ -248,6 +275,11 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
         pendingOpen = nil
         cont.resume(with: result)
     }
+    private func finishReady() {
+        guard let cont = pendingReady else { return }
+        pendingReady = nil
+        cont.resume()
+    }
     private func finishUnit(_ result: Result<Void, Error>) {
         guard let cont = pendingUnit else { return }
         pendingUnit = nil
@@ -268,12 +300,13 @@ extension ImageCaptureBackend: ICDeviceBrowserDelegate {
         scanner.delegate = self
         let key = scanner.uuidString ?? scanner.name ?? UUID().uuidString
         known[key] = scanner
-        if !moreComing { publish() } else { publish() }
+        publish()
     }
 
     func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
         let key = device.uuidString ?? device.name ?? ""
         known.removeValue(forKey: key)
+        readyDevices.remove(key)
         publish()
     }
 }
@@ -285,6 +318,8 @@ extension ImageCaptureBackend: ICScannerDeviceDelegate {
     func didRemove(_ device: ICDevice) {
         let key = device.uuidString ?? device.name ?? ""
         known.removeValue(forKey: key)
+        readyDevices.remove(key)
+        finishReady()
         publish()
     }
 
@@ -293,13 +328,23 @@ extension ImageCaptureBackend: ICScannerDeviceDelegate {
         else { finishOpen(.success(())) }
     }
 
-    func device(_ device: ICDevice, didCloseSessionWithError error: Error?) { }
+    func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {
+        let key = device.uuidString ?? device.name ?? ""
+        readyDevices.remove(key)
+        finishReady()
+    }
 
-    func deviceDidBecomeReady(_ device: ICDevice) { publish() }
+    func deviceDidBecomeReady(_ device: ICDevice) {
+        let key = device.uuidString ?? device.name ?? ""
+        readyDevices.insert(key)
+        finishReady()
+        publish()
+    }
 
     func device(_ device: ICDevice, didEncounterError error: Error?) {
         let wrapped = ScanError.transferFailed(error?.localizedDescription ?? "unknown device error")
         finishOpen(.failure(wrapped))
+        finishReady()
         finishUnit(.failure(wrapped))
         finishScan(.failure(wrapped))
     }
@@ -339,6 +384,3 @@ extension ImageCaptureBackend: ICScannerDeviceDelegate {
         }
     }
 }
-
-// Bridging constant so we do not need to import CoreServices wholesale.
-private let kUTTypeTIFF: CFString = "public.tiff" as CFString

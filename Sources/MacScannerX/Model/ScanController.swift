@@ -52,10 +52,12 @@ final class ScanController: ObservableObject {
     private let ica = ImageCaptureBackend()
     private let escl = ESCLBackend()
     private let ledm = LEDMBackend()
+    private let xeroxMFP = XeroxMFPBackend()
     private let sim = SimulatedBackend()
     private var icaDevices: [ScannerDeviceInfo] = []
     private var esclDevices: [ScannerDeviceInfo] = []
     private var ledmDevices: [ScannerDeviceInfo] = []
+    private var xeroxMFPDevices: [ScannerDeviceInfo] = []
     private var simDevices: [ScannerDeviceInfo] = []
 
     private var reprocessTask: Task<Void, Never>?
@@ -97,6 +99,13 @@ final class ScanController: ObservableObject {
                 self?.noteNewHardware(list, transport: "HP LEDM over USB")
             }
         }
+        xeroxMFP.startDiscovery { [weak self] list in
+            Task { @MainActor in
+                self?.xeroxMFPDevices = list
+                self?.mergeDevices()
+                self?.noteNewHardware(list, transport: "Samsung / Xerox MFP")
+            }
+        }
     }
 
     func rescan() {
@@ -104,22 +113,23 @@ final class ScanController: ObservableObject {
         ica.stopDiscovery()
         escl.stopDiscovery()
         ledm.stopDiscovery()
+        xeroxMFP.stopDiscovery()
         icaDevices = []
         esclDevices = []
         ledmDevices = []
+        xeroxMFPDevices = []
         mergeDevices()
         startDiscovery()
     }
 
     private func mergeDevices() {
-        // Prefer whichever transport can actually acquire. LEDM-over-USB is
-        // listed first because on an HP with no ICA driver it is the only path
-        // that works; ICA and eSCL entries for the same unit are then dropped.
-        var merged = ledmDevices
-        for d in icaDevices where !merged.contains(where: { normalized($0.name) == normalized(d.name) }) {
+        // Prefer direct vendor transports (LEDM, Xerox/Samsung MFP) over ICA/eSCL
+        // when the same physical unit is exposed on multiple backends.
+        var merged = ledmDevices + xeroxMFPDevices
+        for d in icaDevices where !merged.contains(where: { isDuplicate($0, d) }) {
             merged.append(d)
         }
-        for d in esclDevices where !merged.contains(where: { normalized($0.name) == normalized(d.name) }) {
+        for d in esclDevices where !merged.contains(where: { isDuplicate($0, d) }) {
             merged.append(d)
         }
         merged += simDevices
@@ -148,6 +158,15 @@ final class ScanController: ObservableObject {
 
     private func normalized(_ s: String) -> String {
         s.lowercased().replacingOccurrences(of: " ", with: "")
+    }
+
+    private func isDuplicate(_ a: ScannerDeviceInfo, _ b: ScannerDeviceInfo) -> Bool {
+        let na = normalized(a.name), nb = normalized(b.name)
+        if na == nb { return true }
+        if a.transport == b.transport && !na.isEmpty && !nb.isEmpty {
+            return na.hasPrefix(nb) || nb.hasPrefix(na)
+        }
+        return false
     }
 
     private var announced: Set<String> = []
@@ -205,6 +224,7 @@ final class ScanController: ObservableObject {
     private func backend(for id: String) -> ScannerBackend? {
         if id == SimulatedBackend.deviceID { return sim }
         if id.hasPrefix("ledm:") { return ledm }
+        if id.hasPrefix("xeroxmfp:") { return xeroxMFP }
         if id.hasPrefix("escl:") { return escl }
         return ica
     }

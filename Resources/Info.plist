@@ -31,12 +31,15 @@
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MacScannerX finds AirScan-capable scanners such as the HP DeskJet 2300 series on your local network.</string>
+	<string>MacScannerX finds AirScan and Samsung/Xerox network scanners such as the HP DeskJet 2300 and Samsung M267x/M287x series on your local network.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_uscan._tcp</string>
 		<string>_uscans._tcp</string>
 		<string>_scanner._tcp</string>
+		<string>_printer._tcp</string>
+		<string>_ipp._tcp</string>
+		<string>_pdl-datastream._tcp</string>
 	</array>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>MacScannerX saves scanned files where you choose.</string>

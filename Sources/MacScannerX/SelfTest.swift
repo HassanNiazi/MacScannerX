@@ -34,15 +34,27 @@ enum SelfTest {
         let outPath = args.count > i + 2 ? args[i + 2] : "/tmp/macscannerx-testscan.jpg"
 
         let ledm = LEDMBackend()
-        var found: [ScannerDeviceInfo] = []
-        ledm.startDiscovery { found = $0 }
-        for _ in 0..<40 where found.isEmpty {
+        let xeroxMFP = XeroxMFPBackend()
+        var ledmFound: [ScannerDeviceInfo] = []
+        var mfpFound: [ScannerDeviceInfo] = []
+        ledm.startDiscovery { ledmFound = $0 }
+        xeroxMFP.startDiscovery { mfpFound = $0 }
+        for _ in 0..<40 where ledmFound.isEmpty && mfpFound.isEmpty {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         ledm.stopDiscovery()
+        xeroxMFP.stopDiscovery()
 
-        guard let device = found.first else {
-            print("No LEDM scanner found.")
+        let backend: ScannerBackend
+        let device: ScannerDeviceInfo
+        if let d = ledmFound.first {
+            backend = ledm
+            device = d
+        } else if let d = mfpFound.first {
+            backend = xeroxMFP
+            device = d
+        } else {
+            print("No direct USB/network scanner (LEDM or Samsung/Xerox MFP) found.")
             return 1
         }
         print("Scanning on \(device.name) at \(dpi) dpi…")
@@ -52,7 +64,7 @@ enum SelfTest {
                                   areaMM: CGRect(origin: .zero, size: bed),
                                   bitDepth: .rgb24, isPreview: false)
         do {
-            let pages = try await ledm.scan(deviceID: device.id, request: request) { fraction, stage in
+            let pages = try await backend.scan(deviceID: device.id, request: request) { fraction, stage in
                 print(String(format: "  %3.0f%%  %@", fraction * 100, stage))
             }
             guard let page = pages.first else { print("no pages"); return 1 }
@@ -94,15 +106,18 @@ enum SelfTest {
         let ica = ImageCaptureBackend()
         let escl = ESCLBackend()
         let ledm = LEDMBackend()
+        let xeroxMFP = XeroxMFPBackend()
 
         var icaFound: [ScannerDeviceInfo] = []
         var esclFound: [ScannerDeviceInfo] = []
         var ledmFound: [ScannerDeviceInfo] = []
+        var mfpFound: [ScannerDeviceInfo] = []
 
         print("Browsing for scanners for \(Int(seconds))s…\n")
         ica.startDiscovery { icaFound = $0 }
         escl.startDiscovery { esclFound = $0 }
         ledm.startDiscovery { ledmFound = $0 }
+        xeroxMFP.startDiscovery { mfpFound = $0 }
 
         // The app's own run loop is already pumping, so just wait.
         let deadline = Date().addingTimeInterval(seconds)
@@ -112,29 +127,33 @@ enum SelfTest {
         ica.stopDiscovery()
         escl.stopDiscovery()
         ledm.stopDiscovery()
+        xeroxMFP.stopDiscovery()
 
         report("HP LEDM over USB", ledmFound)
+        report("Samsung / Xerox MFP", mfpFound)
         report("ImageCaptureCore", icaFound)
         report("eSCL / AirScan", esclFound)
 
-        let real = ledmFound + icaFound + esclFound
+        let real = ledmFound + mfpFound + icaFound + esclFound
         guard let target = real.first else {
             print("No scanners found.")
             print("""
 
-                  An HP all-in-one on USB is reached over LEDM. If it is missing:
+                  Direct USB/LAN drivers cover HP LEDM and Samsung/Xerox MFPs (e.g. M267x/M287x).
+                  If your scanner is missing:
                     • confirm it is powered on and not mid-print
-                    • quit HP Smart / HP Easy Scan — they hold the USB interface open
-                    • over Wi-Fi, allow this app under Privacy & Security › Local Network
+                    • quit vendor scan utilities (HP Smart / Easy Scan / Samsung Easy Document Creator)
+                    • over Wi-Fi/LAN, allow this app under Privacy & Security › Local Network
                   """)
             return 1
         }
 
         print("Probing \(target.name)…")
         let backend: ScannerBackend
-        if target.id.hasPrefix("ledm:")      { backend = ledm }
-        else if target.id.hasPrefix("escl:") { backend = escl }
-        else                                 { backend = ica }
+        if target.id.hasPrefix("ledm:")          { backend = ledm }
+        else if target.id.hasPrefix("xeroxmfp:") { backend = xeroxMFP }
+        else if target.id.hasPrefix("escl:")     { backend = escl }
+        else                                     { backend = ica }
         do {
             let info = try await backend.probe(deviceID: target.id)
             print("  bed          \(info.bedSizeMM.map(sizeDescription) ?? "unknown")")
@@ -186,6 +205,8 @@ enum SelfTest {
         failures += checkAutoCrop()
         failures += checkESCLRequestXML()
         failures += checkCapabilitiesParse()
+        failures += checkXeroxMFPInquiryParse()
+        failures += checkXeroxMFPSetWindowAndDecode()
         failures += await checkUIRender(in: outDir)
 
         print("")
@@ -463,6 +484,72 @@ enum SelfTest {
             return fail("eSCL caps", "sources \(caps.sources.map(\.rawValue))")
         }
         return pass("eSCL caps", "\(caps.makeAndModel!), \(sizeDescription(bed)), \(caps.resolutions.count) resolutions, flatbed only")
+    }
+
+    private static let samsungM267xInquiryBytes: [UInt8] = [
+        0xa8, 0x00, 0x43, 0x10,
+        0x53, 0x61, 0x6d, 0x73, 0x75, 0x6e, 0x67, 0x20,
+        0x4d, 0x32, 0x36, 0x37, 0x78, 0x20, 0x32, 0x38,
+        0x37, 0x78, 0x20, 0x53, 0x65, 0x72, 0x69, 0x65,
+        0x73, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+        0x11, 0x33, 0x86, 0x2b, 0x00, 0x00, 0x27, 0xe0,
+        0x00, 0x00, 0x41, 0xa0, 0x00, 0x01, 0x51, 0x00,
+        0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x41, 0xa0,
+        0x00, 0x00, 0x36, 0xd8, 0x00, 0x00, 0x05, 0x05,
+        0x11, 0x00
+    ]
+
+    private static func checkXeroxMFPInquiryParse() -> Int {
+        // Real 70-byte CMD_INQUIRY response from a Samsung M267x 287x Series MFP.
+        guard let caps = XeroxMFPCapabilities(inquiry: Data(samsungM267xInquiryBytes)) else {
+            return fail("xerox_mfp caps", "failed to parse 70-byte INQUIRY packet")
+        }
+        guard caps.modelName == "Samsung M267x 287x Series" else {
+            return fail("xerox_mfp caps", "model \(caps.modelName ?? "nil")")
+        }
+        guard caps.resolutions == [75, 100, 150, 200, 300, 600] else {
+            return fail("xerox_mfp caps", "resolutions \(caps.resolutions)")
+        }
+        guard caps.hasADF, caps.sources == [.flatbed, .feeder], caps.supportsJPEG, caps.lineOrder == 1 else {
+            return fail("xerox_mfp caps", "unexpected ADF/JPEG/lineOrder flags")
+        }
+        guard abs(caps.flatbedSizeMM.width - 216.1) < 0.5,
+              abs(caps.flatbedSizeMM.height - 297.2) < 0.5,
+              abs(caps.adfSizeMM.height - 355.6) < 0.5 else {
+            return fail("xerox_mfp caps", "bed \(sizeDescription(caps.flatbedSizeMM))")
+        }
+        return pass("xerox_mfp caps", "\(caps.modelName!), \(sizeDescription(caps.flatbedSizeMM)), ADF, JPEG")
+    }
+
+    private static func checkXeroxMFPSetWindowAndDecode() -> Int {
+        guard let caps = XeroxMFPCapabilities(inquiry: Data(samsungM267xInquiryBytes)) else {
+            return fail("xerox_mfp wire", "caps init failed")
+        }
+        let req = ScanRequest(source: .feeder, resolutionDPI: 300,
+                              areaMM: CGRect(x: 0, y: 0, width: 215.9, height: 279.4),
+                              bitDepth: .rgb24, isPreview: false)
+        let cmd = XeroxMFPProtocol.setWindowPacket(request: req, caps: caps, useJPEG: true)
+        guard cmd.count == 25,
+              cmd[0] == 0x1B, cmd[1] == 0xA8, cmd[2] == 0x24, cmd[3] == 0x13, cmd[4] == 0x30,
+              cmd[13] == 5, cmd[14] == 5,
+              cmd[19] == 0x05, cmd[20] == 0x06, cmd[23] == 0x20 else {
+            return fail("xerox_mfp wire", "SET_WINDOW bytes mismatch")
+        }
+
+        // Planar RGB scanline: 2x2 pixels, R plane then G plane then B plane per line.
+        let planar = Data([
+            255, 0,  0, 255,  0, 0,   // row 0: red, green
+            0, 255,  0, 255,  255, 0  // row 1: blue, yellow
+        ])
+        let block = XeroxMFPProtocol.ImageBlock(horizontal: 2, vertical: 2, data: planar)
+        guard let img = XeroxMFPProtocol.decodePage(blocks: [block],
+                                                    composition: XeroxMFPProtocol.modeRGB24,
+                                                    lineOrder: 1,
+                                                    useJPEG: false),
+              img.width == 2, img.height == 2 else {
+            return fail("xerox_mfp wire", "planar RGB decode failed")
+        }
+        return pass("xerox_mfp wire", "SET_WINDOW 25B, planar RGB 2×2 decoded")
     }
 
     private static func checkUIRender(in dir: URL) async -> Int {

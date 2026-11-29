@@ -116,6 +116,10 @@ or derived from Hamrick Software or VueScan.*
 - **HP printers over USB with no driver at all** — driven directly over HP's
   LEDM protocol. This is what makes cheap HP all-in-ones scan on a Mac when
   *Printers & Scanners* insists they cannot.
+- **Older Samsung MFPs (M267x / M287x series and siblings) on modern macOS** —
+  driven directly over the `xerox_mfp` protocol via USB (`0x04E8:0x3461`) or
+  network (TCP port `9400`), so they work on macOS Tahoe 26.x and Apple
+  Silicon Macs without legacy Samsung ICA drivers.
 - **No scanner at all** — a built-in simulated device renders a synthetic test
   page, so every control works before hardware arrives.
 
