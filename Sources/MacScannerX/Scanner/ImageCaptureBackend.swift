@@ -155,8 +155,8 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
         // TWAIN — and therefore ICA — has no millimetre unit, so prefer
         // centimetres and fall back to inches if a driver only advertises inches.
         let supportedUnits = unit.supportedMeasurementUnits
-        let useCentimeters = supportedUnits.contains(ICScannerMeasurementUnit.centimeters.rawValue)
-            || !supportedUnits.contains(ICScannerMeasurementUnit.inches.rawValue)
+        let useCentimeters = supportedUnits.contains(Int(ICScannerMeasurementUnit.centimeters.rawValue))
+            || !supportedUnits.contains(Int(ICScannerMeasurementUnit.inches.rawValue))
         unit.measurementUnit = useCentimeters ? .centimeters : .inches
         let mmPerUnit = useCentimeters ? 10.0 : 25.4
 
@@ -183,7 +183,7 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
         let depths = unit.supportedBitDepths
         switch request.bitDepth {
         case .bw1:
-            if depths.contains(ICScannerBitDepth.depth1Bit.rawValue) {
+            if depths.contains(Int(ICScannerBitDepth.depth1Bit.rawValue)) {
                 unit.pixelDataType = .BW
                 unit.bitDepth = .depth1Bit
             } else {
@@ -195,13 +195,13 @@ final class ImageCaptureBackend: NSObject, ScannerBackend {
             unit.bitDepth = .depth8Bits
         case .gray16:
             unit.pixelDataType = .gray
-            unit.bitDepth = depths.contains(ICScannerBitDepth.depth16Bits.rawValue) ? .depth16Bits : .depth8Bits
+            unit.bitDepth = depths.contains(Int(ICScannerBitDepth.depth16Bits.rawValue)) ? .depth16Bits : .depth8Bits
         case .rgb24:
             unit.pixelDataType = .RGB
             unit.bitDepth = .depth8Bits
         case .rgb48:
             unit.pixelDataType = .RGB
-            unit.bitDepth = depths.contains(ICScannerBitDepth.depth16Bits.rawValue) ? .depth16Bits : .depth8Bits
+            unit.bitDepth = depths.contains(Int(ICScannerBitDepth.depth16Bits.rawValue)) ? .depth16Bits : .depth8Bits
         }
 
         if let flatbed = unit as? ICScannerFunctionalUnitFlatbed {
