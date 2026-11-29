@@ -13,13 +13,14 @@ why the awkward parts are shaped the way they are.
 
 ## Scanner backends
 
-Four backends run together and merge into one device list. Each conforms to
+Five backends run together and merge into one device list. Each conforms to
 `ScannerBackend` (`Sources/MacScannerX/Scanner/ScannerBackend.swift`): discover
 devices, report capabilities, acquire pages, cancel.
 
-LEDM is listed first when the same physical unit appears on more than one path,
-because on an HP with no ICA driver it is the only one that can actually
-acquire.
+Direct vendor backends (HP LEDM and Samsung/Xerox MFP) are listed first when
+the same physical unit appears on more than one path, because on modern macOS
+(including macOS 26 Tahoe and Apple Silicon) missing or legacy ICA drivers are
+often unavailable or non-functional.
 
 ### `LEDMBackend` — HP LEDM over USB
 
@@ -74,6 +75,25 @@ filters on vendor in code.
 Geometry is in 1/300 inch, the same unit eSCL uses. 1-bit (`K1`) is Raw-only on
 these devices, so scans are always acquired at 8 bits and thresholded in the
 pipeline — better results anyway.
+
+### `XeroxMFPBackend` — Samsung / Xerox MFP over USB & TCP
+
+Drives older Samsung MFPs such as the **Samsung Xpress M267x / M287x series**
+(`VID 0x04E8`, `PID 0x3461`, and related M-series/C-series models) directly over
+the `xerox_mfp` protocol without any legacy Samsung ICA driver or eSCL/AirScan
+support:
+
+- **USB:** `Sources/CHPUSB/mfp_usb.c` claims the device's vendor-specific
+  (`0xFF`) bulk interface via IOKit `IOUSBLib` (leaving class `0x07` printing
+  untouched).
+- **Network:** Bonjour browses `_printer._tcp`, `_ipp._tcp`, and
+  `_pdl-datastream._tcp` for Samsung/Xerox MFPs and probes TCP port `9400`
+  with `CMD_INQUIRY`.
+- **Protocol:** Uses `CMD_INQUIRY` (`0x12`) to discover model, resolutions,
+  flatbed/ADF extents (in 1/1200 in), and JPEG capability, then runs
+  `CMD_RESERVE_UNIT` → `CMD_SET_WINDOW` → `CMD_OBJECT_POSITION` → `CMD_READ` /
+  `CMD_READ_IMAGE` → `CMD_RELEASE_UNIT`, supporting both JPEG and uncompressed
+  planar/interleaved RGB and 8-bit grayscale across flatbed and ADF.
 
 ### `ImageCaptureBackend` — ImageCaptureCore
 
@@ -143,6 +163,8 @@ Tools/
 Sources/CHPUSB/
   include/hpusb.h              C API: enumerate, open, bulk read/write, drain
   hpusb.c                      IOKit IOUSBLib transport for HP's LEDM interface
+  include/mfp_usb.h            C API for Samsung/Xerox MFP USB bulk pipes
+  mfp_usb.c                    IOKit IOUSBLib transport for Samsung MFPs
 Sources/MacScannerX/
   MacScannerXApp.swift         @main, menu commands, window sizing
   SelfTest.swift               --selftest, --devices, --testscan harnesses
@@ -153,6 +175,7 @@ Sources/MacScannerX/
     ScannerBackend.swift       backend protocol and shared types
     LEDMBackend.swift          HP LEDM over USB — scan caps, jobs, page fetch
     USBHTTPClient.swift        HTTP/1.1 over USB bulk pipes (ZLP + chunked)
+    XeroxMFPBackend.swift      Samsung/Xerox MFP over USB (0x04E8) & TCP 9400
     ImageCaptureBackend.swift  ImageCaptureCore (USB / AirScan / shared)
     ESCLBackend.swift          Bonjour + eSCL REST, capability XML parsing
     SimulatedBackend.swift     synthetic DeskJet 2300
