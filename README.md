@@ -14,10 +14,19 @@ including HP DeskJet printers that macOS refuses to scan from at all.
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](https://www.apple.com/macos/)
 [![Universal](https://img.shields.io/badge/universal-arm64%20%2B%20x86__64-555)](https://github.com/HassanNiazi/MacScannerX/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Patreon](https://shields.io)](https://patreon.com)
 
 <img src="docs/screenshot-hero.jpg" width="820" alt="MacScannerX scanning a page: options panel on the left, live preview with crop rectangle on the right">
 
 </div>
+
+
+---
+
+## Support the project
+
+MacScannerX is free and stays free. If it saved your scanner from the drawer,
+you can [support development on Patreon](https://www.patreon.com/cw/Hassanniazi).
 
 ---
 
