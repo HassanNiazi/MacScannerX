@@ -21,15 +21,6 @@ including HP DeskJet printers that macOS refuses to scan from at all.
 </div>
 
 
----
-
-## Support the project
-
-MacScannerX is free and stays free. If it saved your scanner from the drawer,
-you can [support development on Patreon](https://www.patreon.com/cw/Hassanniazi).
-
----
-
 ## Download
 
 **[⬇ Download MacScannerX.dmg](https://github.com/HassanNiazi/MacScannerX/releases/latest/download/MacScannerX.dmg)** — macOS 14 Sonoma or later, universal (Apple silicon and Intel).
